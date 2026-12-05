@@ -42,7 +42,7 @@ class SyncWorktreeTests(unittest.TestCase):
             source.parent.mkdir(parents=True)
             source.write_text("---\nname: sample\n---\nMain checkout content.\n")
             (repo / "copilot/copilot-instructions.md").write_text(
-                "# Instructions\n\n## Code Discovery\nRemove this.\n\n## Keep\nKeep this.\n"
+                "# Instructions\n"
             )
             (repo / "copilot/tool-owned-skills").write_text("tool  gh tool skills install\n")
 

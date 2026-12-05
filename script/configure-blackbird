@@ -7,17 +7,16 @@ COPILOT_HOME="${COPILOT_HOME:-$HOME/.copilot}"
 COMMAND="${1:-off}"
 
 SOURCE_INSTRUCTIONS="$DOTFILES_ROOT/copilot/copilot-instructions.md"
-REMOTE_INSTRUCTIONS_SOURCE="$DOTFILES_ROOT/copilot/blackbird-remote-only.md"
+BLACKBIRD_INSTRUCTIONS_SOURCE="$DOTFILES_ROOT/copilot/blackbird.md"
 GENERATED_DIRECTORY="$COPILOT_HOME/.dotfiles"
-REMOTE_INSTRUCTIONS="$GENERATED_DIRECTORY/copilot-instructions.blackbird-remote-only.md"
-OFF_INSTRUCTIONS="$GENERATED_DIRECTORY/copilot-instructions.blackbird-off.md"
+ON_INSTRUCTIONS="$GENERATED_DIRECTORY/copilot-instructions.blackbird.md"
 LIVE_INSTRUCTIONS="$COPILOT_HOME/copilot-instructions.md"
 SKILLS_ROOT="$COPILOT_HOME/skills"
 BLACKBIRD_SKILL="$SKILLS_ROOT/blackbird"
 FILESET_SKILL="$SKILLS_ROOT/blackbird-fileset"
 
 usage() {
-  echo "Usage: script/configure-blackbird {on|remote-only|off|status}"
+  echo "Usage: script/configure-blackbird {on|off|status}"
   exit 1
 }
 
@@ -30,8 +29,9 @@ managed_instructions_target() {
 
   local target
   target="$(readlink "$LIVE_INSTRUCTIONS")"
+  # Any generated file is managed, including ones from retired modes.
   case "$target" in
-    "$SOURCE_INSTRUCTIONS"|"$REMOTE_INSTRUCTIONS"|"$OFF_INSTRUCTIONS")
+    "$SOURCE_INSTRUCTIONS"|"$GENERATED_DIRECTORY"/copilot-instructions.*.md)
       printf '%s\n' "$target"
       ;;
     *)
@@ -51,51 +51,53 @@ set_instructions_link() {
   ln -s "$target" "$LIVE_INSTRUCTIONS"
 }
 
-write_generated_instructions() {
-  local mode="$1"
-  local destination="$2"
-  local temporary="$destination.$$.tmp"
-  if [[ "$mode" == "remote-only" && ! -f "$REMOTE_INSTRUCTIONS_SOURCE" ]]; then
-    echo "Remote-only instructions not found: $REMOTE_INSTRUCTIONS_SOURCE" >&2
+write_on_instructions() {
+  local temporary="$ON_INSTRUCTIONS.$$.tmp"
+  [[ -f "$BLACKBIRD_INSTRUCTIONS_SOURCE" ]] || {
+    echo "Blackbird instructions not found: $BLACKBIRD_INSTRUCTIONS_SOURCE" >&2
     return 1
-  fi
+  }
   mkdir -p "$GENERATED_DIRECTORY"
 
-  if ! awk -v mode="$mode" -v replacement_file="$REMOTE_INSTRUCTIONS_SOURCE" '
+  if ! awk -v insert_file="$BLACKBIRD_INSTRUCTIONS_SOURCE" '
+    function insert(   line) {
+      while ((getline line < insert_file) > 0) {
+        sub(/\r$/, "", line)
+        print line
+      }
+      close(insert_file)
+      print ""
+      pending=0
+    }
     {
       sub(/\r$/, "")
     }
-    /^## Code Discovery$/ {
+    pending && /^## / {
+      insert()
+    }
+    /^## Source-Code Search$/ {
       sections++
-      skipping=1
-      if (mode == "remote-only") {
-        while ((getline replacement < replacement_file) > 0) {
-          sub(/\r$/, "", replacement)
-          print replacement
-        }
-        close(replacement_file)
-        print ""
-      }
-      next
+      pending=1
     }
-    skipping && /^## / {
-      skipping=0
-    }
-    !skipping {
+    {
       print
     }
     END {
+      if (pending) {
+        print ""
+        insert()
+      }
       if (sections != 1) {
         exit 42
       }
     }
   ' "$SOURCE_INSTRUCTIONS" > "$temporary"; then
     rm -f -- "$temporary"
-    echo "Expected exactly one Code Discovery section in $SOURCE_INSTRUCTIONS" >&2
+    echo "Expected exactly one Source-Code Search section in $SOURCE_INSTRUCTIONS" >&2
     return 1
   fi
 
-  mv -f -- "$temporary" "$destination"
+  mv -f -- "$temporary" "$ON_INSTRUCTIONS"
 }
 
 remove_skill() {
@@ -114,9 +116,11 @@ install_blackbird_skills() {
 }
 
 remove_generated_instructions() {
-  local keep="${1:-}"
-  [[ "$REMOTE_INSTRUCTIONS" == "$keep" ]] || rm -f -- "$REMOTE_INSTRUCTIONS"
-  [[ "$OFF_INSTRUCTIONS" == "$keep" ]] || rm -f -- "$OFF_INSTRUCTIONS"
+  local keep="${1:-}" path
+  for path in "$GENERATED_DIRECTORY"/copilot-instructions.*.md; do
+    [[ -e "$path" && "$path" != "$keep" ]] || continue
+    rm -f -- "$path"
+  done
   rmdir "$GENERATED_DIRECTORY" 2>/dev/null || true
 }
 
@@ -134,13 +138,10 @@ instructions_mode() {
   target="$(readlink "$LIVE_INSTRUCTIONS")"
   case "$target" in
     "$SOURCE_INSTRUCTIONS")
-      echo "on"
+      echo "off"
       ;;
-    "$REMOTE_INSTRUCTIONS")
-      [[ -f "$REMOTE_INSTRUCTIONS" ]] && echo "remote-only" || echo "broken-remote-only"
-      ;;
-    "$OFF_INSTRUCTIONS")
-      [[ -f "$OFF_INSTRUCTIONS" ]] && echo "off" || echo "broken-off"
+    "$ON_INSTRUCTIONS")
+      [[ -f "$ON_INSTRUCTIONS" ]] && echo "on" || echo "broken-on"
       ;;
     *)
       echo "other-link"
@@ -156,10 +157,6 @@ show_status() {
 
   if [[ "$instructions" == "on" && "$blackbird" == true && "$fileset" == true ]]; then
     echo "Blackbird: on"
-    return
-  fi
-  if [[ "$instructions" == "remote-only" && "$blackbird" == true && "$fileset" == false ]]; then
-    echo "Blackbird: remote-only"
     return
   fi
   if [[ "$instructions" == "off" && "$blackbird" == false && "$fileset" == false ]]; then
@@ -179,27 +176,18 @@ show_status() {
 case "$COMMAND" in
   on)
     managed_instructions_target >/dev/null
+    write_on_instructions
     install_blackbird_skills
-    set_instructions_link "$SOURCE_INSTRUCTIONS"
-    remove_generated_instructions
+    set_instructions_link "$ON_INSTRUCTIONS"
+    remove_generated_instructions "$ON_INSTRUCTIONS"
     echo "Blackbird: on"
-    ;;
-  remote-only)
-    managed_instructions_target >/dev/null
-    write_generated_instructions "remote-only" "$REMOTE_INSTRUCTIONS"
-    install_blackbird_skills
-    remove_skill "$FILESET_SKILL"
-    set_instructions_link "$REMOTE_INSTRUCTIONS"
-    remove_generated_instructions "$REMOTE_INSTRUCTIONS"
-    echo "Blackbird: remote-only"
     ;;
   off)
     managed_instructions_target >/dev/null
-    write_generated_instructions "off" "$OFF_INSTRUCTIONS"
     remove_skill "$BLACKBIRD_SKILL"
     remove_skill "$FILESET_SKILL"
-    set_instructions_link "$OFF_INSTRUCTIONS"
-    remove_generated_instructions "$OFF_INSTRUCTIONS"
+    set_instructions_link "$SOURCE_INSTRUCTIONS"
+    remove_generated_instructions
     echo "Blackbird: off"
     ;;
   status)

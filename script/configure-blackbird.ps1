@@ -3,7 +3,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("on", "remote-only", "off", "status")]
+    [ValidateSet("on", "off", "status")]
     [string]$Command = "off",
 
     [string]$DotfilesRoot = (Split-Path -Parent $PSScriptRoot),
@@ -14,10 +14,9 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 $sourceInstructions = Join-Path $DotfilesRoot "copilot\copilot-instructions.md"
-$remoteInstructionsSource = Join-Path $DotfilesRoot "copilot\blackbird-remote-only.md"
+$blackbirdInstructionsSource = Join-Path $DotfilesRoot "copilot\blackbird.md"
 $generatedDirectory = Join-Path $CopilotHome ".dotfiles"
-$remoteInstructions = Join-Path $generatedDirectory "copilot-instructions.blackbird-remote-only.md"
-$offInstructions = Join-Path $generatedDirectory "copilot-instructions.blackbird-off.md"
+$onInstructions = Join-Path $generatedDirectory "copilot-instructions.blackbird.md"
 $liveInstructions = Join-Path $CopilotHome "copilot-instructions.md"
 $skillsRoot = Join-Path $CopilotHome "skills"
 $blackbirdSkill = Join-Path $skillsRoot "blackbird"
@@ -58,12 +57,10 @@ function Get-ManagedInstructionsTarget {
         throw "Refusing to replace real file: $liveInstructions"
     }
 
-    $allowedTargets = @(
-        (Get-NormalizedPath $sourceInstructions),
-        (Get-NormalizedPath $remoteInstructions),
-        (Get-NormalizedPath $offInstructions)
-    )
-    if ($currentTarget -notin $allowedTargets) {
+    # Any generated file is managed, including ones from retired modes.
+    $isGenerated = (Split-Path -Parent $currentTarget) -eq (Get-NormalizedPath $generatedDirectory) -and
+        (Split-Path -Leaf $currentTarget) -like "copilot-instructions.*.md"
+    if ($currentTarget -ne (Get-NormalizedPath $sourceInstructions) -and -not $isGenerated) {
         throw "Refusing to replace unexpected link: $liveInstructions -> $currentTarget"
     }
     return $currentTarget
@@ -83,32 +80,36 @@ function Set-InstructionsLink([string]$Target) {
     New-Item -ItemType SymbolicLink -Path $liveInstructions -Target $targetPath -ErrorAction Stop | Out-Null
 }
 
-function Write-GeneratedInstructions([string]$Mode, [string]$Destination) {
-    $content = Get-Content -LiteralPath $sourceInstructions -Raw
-    $section = [regex]::new('(?ms)^## Code Discovery\r?\n.*?(?=^## )')
-    if ($section.Matches($content).Count -ne 1) {
-        throw "Expected exactly one Code Discovery section in $sourceInstructions"
+function Write-OnInstructions {
+    if (-not (Test-Path -LiteralPath $blackbirdInstructionsSource -PathType Leaf)) {
+        throw "Blackbird instructions not found: $blackbirdInstructionsSource"
     }
 
-    $replacement = ""
-    if ($Mode -eq "remote-only") {
-        if (-not (Test-Path -LiteralPath $remoteInstructionsSource -PathType Leaf)) {
-            throw "Remote-only instructions not found: $remoteInstructionsSource"
-        }
-        $replacement = (Get-Content -LiteralPath $remoteInstructionsSource -Raw).TrimEnd(
-            [char[]]"`r`n"
-        ) + [Environment]::NewLine + [Environment]::NewLine
+    $content = Get-Content -LiteralPath $sourceInstructions -Raw
+    $section = [regex]::new('(?ms)^## Source-Code Search\r?\n.*?(?=^## |\z)')
+    $sections = $section.Matches($content)
+    if ($sections.Count -ne 1) {
+        throw "Expected exactly one Source-Code Search section in $sourceInstructions"
     }
+
+    $newline = [Environment]::NewLine
+    $match = $sections[0]
+    $before = $content.Substring(0, $match.Index + $match.Length)
+    if (-not $before.EndsWith("$newline$newline")) {
+        $before = $before.TrimEnd([char[]]"`r`n") + $newline + $newline
+    }
+    $insert = (Get-Content -LiteralPath $blackbirdInstructionsSource -Raw).TrimEnd([char[]]"`r`n") +
+        $newline + $newline
 
     New-Item -ItemType Directory -Path $generatedDirectory -Force | Out-Null
-    $temporary = "$Destination.$PID.tmp"
+    $temporary = "$onInstructions.$PID.tmp"
     try {
         [IO.File]::WriteAllText(
             $temporary,
-            $section.Replace($content, $replacement, 1),
+            $before + $insert + $content.Substring($match.Index + $match.Length),
             [Text.UTF8Encoding]::new($false)
         )
-        Move-Item -LiteralPath $temporary -Destination $Destination -Force
+        Move-Item -LiteralPath $temporary -Destination $onInstructions -Force
     } finally {
         Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue
     }
@@ -138,10 +139,12 @@ function Install-BlackbirdSkills {
     }
 }
 
-function Remove-GeneratedInstructions([string[]]$Keep = @()) {
-    foreach ($path in @($remoteInstructions, $offInstructions)) {
-        if ($path -notin $Keep) {
-            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+function Remove-GeneratedInstructions([string]$Keep = "") {
+    if (Test-Path -LiteralPath $generatedDirectory -PathType Container) {
+        foreach ($item in Get-ChildItem -LiteralPath $generatedDirectory -Filter "copilot-instructions.*.md" -Force) {
+            if ($item.FullName -ne $Keep) {
+                Remove-Item -LiteralPath $item.FullName -Force
+            }
         }
     }
 
@@ -162,19 +165,13 @@ function Get-InstructionsMode {
         return "real-file"
     }
     if ($target -eq (Get-NormalizedPath $sourceInstructions)) {
-        return "on"
+        return "off"
     }
-    if ($target -eq (Get-NormalizedPath $remoteInstructions)) {
-        if (Test-Path -LiteralPath $remoteInstructions -PathType Leaf) {
-            return "remote-only"
+    if ($target -eq (Get-NormalizedPath $onInstructions)) {
+        if (Test-Path -LiteralPath $onInstructions -PathType Leaf) {
+            return "on"
         }
-        return "broken-remote-only"
-    }
-    if ($target -eq (Get-NormalizedPath $offInstructions)) {
-        if (Test-Path -LiteralPath $offInstructions -PathType Leaf) {
-            return "off"
-        }
-        return "broken-off"
+        return "broken-on"
     }
     return "other-link"
 }
@@ -186,10 +183,6 @@ function Show-Status {
 
     if ($instructions -eq "on" -and $blackbird -and $fileset) {
         Write-Host "Blackbird: on"
-        return
-    }
-    if ($instructions -eq "remote-only" -and $blackbird -and -not $fileset) {
-        Write-Host "Blackbird: remote-only"
         return
     }
     if ($instructions -eq "off" -and -not $blackbird -and -not $fileset) {
@@ -208,27 +201,18 @@ if (-not (Test-Path -LiteralPath $sourceInstructions -PathType Leaf)) {
 switch ($Command) {
     "on" {
         [void](Get-ManagedInstructionsTarget)
+        Write-OnInstructions
         Install-BlackbirdSkills
-        Set-InstructionsLink $sourceInstructions
-        Remove-GeneratedInstructions
+        Set-InstructionsLink $onInstructions
+        Remove-GeneratedInstructions (Get-NormalizedPath $onInstructions)
         Write-Host "Blackbird: on"
-    }
-    "remote-only" {
-        [void](Get-ManagedInstructionsTarget)
-        Write-GeneratedInstructions "remote-only" $remoteInstructions
-        Install-BlackbirdSkills
-        Remove-Skill $filesetSkill
-        Set-InstructionsLink $remoteInstructions
-        Remove-GeneratedInstructions @($remoteInstructions)
-        Write-Host "Blackbird: remote-only"
     }
     "off" {
         [void](Get-ManagedInstructionsTarget)
-        Write-GeneratedInstructions "off" $offInstructions
         Remove-Skill $blackbirdSkill
         Remove-Skill $filesetSkill
-        Set-InstructionsLink $offInstructions
-        Remove-GeneratedInstructions @($offInstructions)
+        Set-InstructionsLink $sourceInstructions
+        Remove-GeneratedInstructions
         Write-Host "Blackbird: off"
     }
     "status" {

@@ -79,15 +79,7 @@ Two skills have hard gates that override normal discovery — see Pull Request A
 
 Search results are discovery: they reflect an indexed commit, not the local checkout. For remote source, read the file with GitHub MCP `get_file_contents` (pin with `ref` or `sha` when the exact revision matters); for local edits, inspect the local file. Don't rerun a search just to confirm an indexed result.
 
-## Code Discovery
-
-Prefer Blackbird for remote source-code search.
-
-Load the `blackbird` skill before using Blackbird. It can search by content, symbol, or concept in this checkout, another repo, or across an org. It reads the working tree too, and `path:` handles filename patterns.
-
-**Finding is not reading.** Once search hands you a path and a line, read it — don't re-grep to confirm what search already told you. Use `view` for local files, and GitHub MCP `get_file_contents` when you need a remote file pinned to a specific ref or SHA. Pinned reads are the right call and this section doesn't discourage them.
-
-Do not use GitHub's legacy code search: GitHub MCP `search_code`, `gh search code`, or the code-search REST/GraphQL endpoints.
+Do not use GitHub's legacy code search: `gh search code`, GitHub MCP `search_code`, or the code-search REST/GraphQL endpoints.
 
 ## Pull Request Authoring Gate
 

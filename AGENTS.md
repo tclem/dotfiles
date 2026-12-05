@@ -49,7 +49,7 @@ When in doubt, **stop and ask** before staging. This includes edits invited by a
 
 - **`bin/gh-log`** — Query GitHub Issues/PRs you're involved with since a given date.
 - **`script/sync-copilot` / `script/sync-copilot.ps1`** — Sync public Copilot config between this repo and `~/.copilot`; `install` also links the private `$PROJECTS/config/copilot/mcp-config.json` when available, and `status` checks that link without requiring the private checkout.
-- **`script/configure-blackbird` / `script/configure-blackbird.ps1`** — Select full, remote-only, or disabled Blackbird code discovery. Off is the default; Copilot sync removes both skills and the custom Code Discovery instructions.
+- **`script/configure-blackbird` / `script/configure-blackbird.ps1`** — Turn Blackbird code discovery on or off. Off is the default: Copilot sync removes both Blackbird skills and links the source instructions; `on` installs the skills and links a generated copy with `copilot/blackbird.md` inserted after Source-Code Search.
 
 ## Copilot Setup
 
