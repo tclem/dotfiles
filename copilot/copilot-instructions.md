@@ -69,6 +69,16 @@ Do not promote project-specific runbooks, labels, bots, dashboards, branches, or
 
 Two skills have hard gates that override normal discovery — see Pull Request Authoring Gate and Responding to PR Review Comments below.
 
+## Source-Code Search
+
+`semantic_code_search` and `lexical_code_search` query GitHub's remote code index, not the local checkout. They don't replace `grep`/`glob`: those search the working tree, including uncommitted changes and branches that differ from the default branch. Use the remote tools for what local tools can't do well:
+
+- **Code outside this checkout.** Dependencies, sibling services, other repos in the org, "who else calls this API." Search remotely instead of cloning, fetching raw files to grep, or answering from memory.
+- **Finding where a behavior lives when you don't know the name.** `semantic_code_search` takes one `owner/repo` and a natural-language question about a behavior or relationship. It returns ranked partial chunks from the indexed default branch, a starting point rather than an exhaustive answer. Use it in the current repo too when grep would mean guessing identifiers.
+- **Exact text across many repos.** `lexical_code_search` uses GitHub code search syntax: identifiers, error strings, `"phrases"`, `/regex/`, `OR`/`NOT`, and `repo:`, `org:`, `path:`, `language:`, `symbol:`, `def:` qualifiers. Empty results don't prove absence: fix the syntax or relax a guessed constraint before concluding.
+
+Search results are discovery: they reflect an indexed commit, not the local checkout. For remote source, read the file with GitHub MCP `get_file_contents` (pin with `ref` or `sha` when the exact revision matters); for local edits, inspect the local file. Don't rerun a search just to confirm an indexed result.
+
 ## Code Discovery
 
 Prefer Blackbird for remote source-code search.
