@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
 """Validate, measure, and remove exact disk cleanup targets.
 
 Usage:
@@ -15,7 +19,8 @@ exact generated directories. This helper never searches for targets, except
 bazel-orphans, which only considers 32-hex direct children of the
 output_user_root whose readable DO_NOT_BUILD_HERE names a missing workspace.
 
-Every check fails closed: a target is removed only when every check succeeded.
+Each target is removed only if its safety checks succeed. Batch preflight
+errors prevent removal; post-cleanup measurement errors are reported.
 One lsof snapshot covers all targets and must account for every live process
 owned by this account; it is retaken once for the whole batch immediately
 before deletion. Other users' processes are not visible without privileges;
@@ -37,16 +42,44 @@ import shutil
 import stat
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
+from typing import TypedDict
 
-BAZEL_BASE_NAME = re.compile(r"[0-9a-f]{32}")
+BAZEL_BASE_NAME: re.Pattern[str] = re.compile(r"[0-9a-f]{32}")
+
+
+class Coverage(TypedDict):
+    inspected_processes: int
+    uninspected_other_user_processes: int
+
+
+class TargetResult(TypedDict, total=False):
+    path: str
+    status: str
+    reason: str
+    bytes: int
+    bytes_after: int
+    reclaimed_bytes: int
+    workspace: str
+
+
+class Report(TypedDict, total=False):
+    command: str
+    free_bytes_before: int
+    free_bytes_after: int
+    inspected_processes: int
+    uninspected_other_user_processes: int
+    targets: list[TargetResult]
+    reclaimed_bytes: int
+    errors: list[str]
 
 
 class SnapshotError(Exception):
     pass
 
 
-def default_output_user_root():
+def default_output_user_root() -> Path:
     user = getpass.getuser()
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Caches" / "bazel" / f"_bazel_{user}"
@@ -54,15 +87,15 @@ def default_output_user_root():
     return Path(cache) / "bazel" / f"_bazel_{user}"
 
 
-def real(path):
+def real(path: str | os.PathLike[str]) -> str:
     return os.path.realpath(path)
 
 
-def is_within(path, root):
+def is_within(path: str, root: str) -> bool:
     return path == root or path.startswith(root.rstrip("/") + "/")
 
 
-def literal_and_real(paths):
+def literal_and_real(paths: Sequence[str]) -> list[str]:
     """Each path as given and as resolved, so a symlinked protected location is
     protected at both ends, and a dangling link still protects its literal path."""
     result = []
@@ -74,25 +107,44 @@ def literal_and_real(paths):
 
 
 class Policy:
-    def __init__(self, output_user_root, extra_protected):
+    def __init__(self, output_user_root: str, extra_protected: Sequence[str]) -> None:
         home = real(Path.home())
         bazel_root = real(output_user_root)
         # Nothing may be removed at, above, or inside these trees: durable
         # state, toolchains, and shared package/download caches.
-        self.trees = literal_and_real([*extra_protected] + [
-            os.path.join(home, rel) for rel in (
-                ".copilot", ".cargo", ".rustup", ".npm", ".bun", ".pnpm-store",
-                "Library/pnpm", ".local/share/pnpm", ".cache/bazelisk",
-                "Library/Caches/bazelisk",
-            )
-        ] + [os.path.join(bazel_root, "install"), os.path.join(bazel_root, "cache")])
+        self.trees: list[str] = literal_and_real(
+            [*extra_protected]
+            + [
+                os.path.join(home, rel)
+                for rel in (
+                    ".copilot",
+                    ".cargo",
+                    ".rustup",
+                    ".npm",
+                    ".bun",
+                    ".pnpm-store",
+                    "Library/pnpm",
+                    ".local/share/pnpm",
+                    ".cache/bazelisk",
+                    "Library/Caches/bazelisk",
+                )
+            ]
+            + [os.path.join(bazel_root, "install"), os.path.join(bazel_root, "cache")]
+        )
         # Nothing may be removed at or above these points; their children may qualify.
-        self.points = literal_and_real(["/", home, os.path.join(home, "Library"),
-                                        os.path.join(home, "Library", "Caches"),
-                                        os.path.join(home, ".cache"), bazel_root])
-        self.homes = literal_and_real([str(Path.home())])
+        self.points: list[str] = literal_and_real(
+            [
+                "/",
+                home,
+                os.path.join(home, "Library"),
+                os.path.join(home, "Library", "Caches"),
+                os.path.join(home, ".cache"),
+                bazel_root,
+            ]
+        )
+        self.homes: list[str] = literal_and_real([str(Path.home())])
 
-    def violation(self, path):
+    def violation(self, path: str) -> str | None:
         for tree in self.trees:
             if is_within(path, tree) or is_within(tree, path):
                 return f"protected path {tree}"
@@ -104,23 +156,31 @@ class Policy:
         return None
 
 
-def live_pids():
+def live_pids() -> tuple[set[int], set[int]]:
     """Return (own, other): live non-zombie pids owned by this account and by others."""
-    result = subprocess.run(["ps", "-axo", "pid=,uid=,stat="], capture_output=True, text=True)
+    result = subprocess.run(
+        ["ps", "-axo", "pid=,uid=,stat="], check=False, capture_output=True, text=True
+    )
     if result.returncode != 0:
         raise SnapshotError(f"ps exited {result.returncode}: {result.stderr.strip()}")
     own, other = set(), set()
     uid = os.getuid()
     for line in result.stdout.splitlines():
-        pid, owner, state = line.split(None, 2)
+        try:
+            pid, owner, state = line.split(None, 2)
+        except ValueError as error:
+            raise SnapshotError(f"invalid ps process row: {line!r}") from error
         if not state.startswith("Z"):
-            (own if int(owner) == uid else other).add(int(pid))
+            try:
+                (own if int(owner) == uid else other).add(int(pid))
+            except ValueError as error:
+                raise SnapshotError(f"invalid ps process row: {line!r}") from error
     if not own:
         raise SnapshotError("ps listed no processes for this account")
     return own, other
 
 
-def process_snapshot():
+def process_snapshot() -> tuple[dict[str, set[int]], Coverage]:
     """Return ({path: set(pids)}, coverage) from one lsof run.
 
     Coverage is every process visible to this account: lsof cannot inspect
@@ -130,8 +190,13 @@ def process_snapshot():
     """
     try:
         own_before, other = live_pids()
-        result = subprocess.run(["lsof", "-nP", "-w", "-F", "pn"],
-                                capture_output=True, text=True, errors="replace")
+        result = subprocess.run(
+            ["lsof", "-nP", "-w", "-F", "pn"],
+            check=False,
+            capture_output=True,
+            text=True,
+            errors="replace",
+        )
         own_after, _ = live_pids()
     except (OSError, ValueError) as error:
         raise SnapshotError(f"process inspection unavailable: {error}")
@@ -143,7 +208,12 @@ def process_snapshot():
     own = os.getpid()
     for line in result.stdout.splitlines():
         if line.startswith("p"):
-            pid = int(line[1:])
+            try:
+                pid = int(line[1:])
+            except ValueError as error:
+                raise SnapshotError(
+                    f"lsof returned an invalid pid: {line!r}"
+                ) from error
             seen.add(pid)
         elif line.startswith("n/") and pid is not None and pid != own:
             files.setdefault(line[1:], set()).add(pid)
@@ -153,13 +223,17 @@ def process_snapshot():
     missing = (own_before & own_after) - seen
     if missing:
         sample = sorted(missing)[:10]
-        raise SnapshotError(f"lsof could not inspect {len(missing)} of this account's processes (e.g. pids {sample})")
-    coverage = {"inspected_processes": len(seen),
-                "uninspected_other_user_processes": len(other - seen)}
+        raise SnapshotError(
+            f"lsof could not inspect {len(missing)} of this account's processes (e.g. pids {sample})"
+        )
+    coverage: Coverage = {
+        "inspected_processes": len(seen),
+        "uninspected_other_user_processes": len(other - seen),
+    }
     return files, coverage
 
 
-def users_of(path, files):
+def users_of(path: str, files: dict[str, set[int]]) -> list[int]:
     pids = set()
     for name, owners in files.items():
         if is_within(name, path):
@@ -167,15 +241,26 @@ def users_of(path, files):
     return sorted(pids)
 
 
-def git(path, *args):
-    return subprocess.run(["git", "-C", path, *args], capture_output=True, text=True)
+def git(path: str, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", path, *args], check=False, capture_output=True, text=True
+    )
 
 
-def tracked_reason(path):
+def raise_walk_error(error: OSError) -> None:
+    raise error
+
+
+def tracked_reason(path: str) -> str | None:
     """Fail closed unless path holds no git metadata and no tracked files."""
-    for root, dirs, files in os.walk(path, followlinks=False):
-        if ".git" in dirs or ".git" in files:
-            return f"contains git metadata at {os.path.join(root, '.git')}"
+    try:
+        for root, dirs, files in os.walk(
+            path, onerror=raise_walk_error, followlinks=False
+        ):
+            if ".git" in dirs or ".git" in files:
+                return f"contains git metadata at {os.path.join(root, '.git')}"
+    except OSError as error:
+        return f"cannot inspect target tree: {error}"
     try:
         inside = git(path, "rev-parse", "--is-inside-work-tree", "--is-inside-git-dir")
     except OSError as error:
@@ -197,7 +282,7 @@ def tracked_reason(path):
     return None
 
 
-def case_mismatch(path):
+def case_mismatch(path: str) -> str | None:
     """Return the first component whose spelling differs from the on-disk name.
 
     Case-insensitive filesystems accept any casing, but every policy and lsof
@@ -215,7 +300,7 @@ def case_mismatch(path):
     return None
 
 
-def static_reason(path, policy):
+def static_reason(path: str, policy: Policy) -> str | None:
     if not os.path.isabs(path):
         return "not an absolute path"
     if not os.path.lexists(path):
@@ -239,29 +324,33 @@ class MeasureError(Exception):
     pass
 
 
-def allocated_bytes(path):
+def allocated_bytes(path: str | os.PathLike[str]) -> int:
     if not os.path.lexists(path):
         return 0
     try:
-        result = subprocess.run(["du", "-skx", path], capture_output=True, text=True)
+        result = subprocess.run(
+            ["du", "-skx", path], check=False, capture_output=True, text=True
+        )
         if result.returncode != 0:
-            raise MeasureError(f"du exited {result.returncode}: {result.stderr.strip()}")
+            raise MeasureError(
+                f"du exited {result.returncode}: {result.stderr.strip()}"
+            )
         return int(result.stdout.split()[0]) * 1024
     except (OSError, ValueError, IndexError) as error:
         raise MeasureError(f"du failed: {error}")
 
 
-def free_bytes(path):
+def free_bytes(path: str | os.PathLike[str]) -> int:
     try:
         return shutil.disk_usage(path).free
     except OSError as error:
         raise MeasureError(f"df failed for {path}: {error}")
 
 
-def make_dirs_writable(path):
+def make_dirs_writable(path: str) -> None:
     """Add u+w to real, account-owned directories under path; never follows symlinks."""
     uid = os.getuid()
-    for root, dirs, _ in os.walk(path, followlinks=False):
+    for root, dirs, _ in os.walk(path, onerror=raise_walk_error, followlinks=False):
         info = os.lstat(root)
         mode = info.st_mode
         if stat.S_ISDIR(mode) and info.st_uid == uid and not mode & stat.S_IWUSR:
@@ -269,10 +358,12 @@ def make_dirs_writable(path):
         dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(root, d))]
 
 
-def evaluate(paths, policy, files):
-    results = []
+def evaluate(
+    paths: Sequence[str], policy: Policy, files: dict[str, set[int]]
+) -> list[TargetResult]:
+    results: list[TargetResult] = []
     for path in paths:
-        entry = {"path": path}
+        entry: TargetResult = {"path": path}
         reason = static_reason(path, policy)
         if reason is None:
             pids = users_of(path, files)
@@ -289,16 +380,16 @@ def evaluate(paths, policy, files):
     return results
 
 
-def remove(results, policy):
+def remove(results: list[TargetResult], policy: Policy) -> list[str]:
     eligible = [r for r in results if r["status"] == "eligible"]
     if not eligible:
-        return
+        return []
     try:
         files, _ = process_snapshot()
     except SnapshotError as error:
         for entry in eligible:
             entry.update(status="skipped", reason=f"recheck failed: {error}")
-        return
+        return [f"process recheck failed: {error}"]
     for entry in eligible:
         path = entry["path"]
         reason = static_reason(path, policy)
@@ -320,25 +411,47 @@ def remove(results, policy):
             entry["bytes_after"] = after
             entry["reclaimed_bytes"] = max(entry["bytes"] - after, 0)
         except MeasureError as error:
-            entry.update(status="error", reason=f"{entry.get('reason', 'removed')}; {error}")
+            entry.update(
+                status="error", reason=f"{entry.get('reason', 'removed')}; {error}"
+            )
+    return []
 
 
-def bazel_orphans(root):
+def bazel_orphans(
+    root: str | os.PathLike[str],
+) -> tuple[list[tuple[str, str]], list[TargetResult]]:
     """Output bases whose recorded workspace is gone; returns (candidates, skips)."""
-    candidates, skips = [], []
+    candidates: list[tuple[str, str]] = []
+    skips: list[TargetResult] = []
     if not os.path.isdir(root):
         return candidates, skips
     for child in sorted(Path(root).iterdir()):
-        if not BAZEL_BASE_NAME.fullmatch(child.name) or child.is_symlink() or not child.is_dir():
+        if (
+            not BAZEL_BASE_NAME.fullmatch(child.name)
+            or child.is_symlink()
+            or not child.is_dir()
+        ):
             continue
         path = str(child)
         try:
             workspace = (child / "DO_NOT_BUILD_HERE").read_text().strip()
         except OSError:
-            skips.append({"path": path, "status": "skipped", "reason": "DO_NOT_BUILD_HERE unreadable"})
+            skips.append(
+                {
+                    "path": path,
+                    "status": "skipped",
+                    "reason": "DO_NOT_BUILD_HERE unreadable",
+                }
+            )
             continue
         if not os.path.isabs(workspace):
-            skips.append({"path": path, "status": "skipped", "reason": "DO_NOT_BUILD_HERE has no absolute workspace"})
+            skips.append(
+                {
+                    "path": path,
+                    "status": "skipped",
+                    "reason": "DO_NOT_BUILD_HERE has no absolute workspace",
+                }
+            )
             continue
         if os.path.lexists(workspace):
             continue
@@ -347,16 +460,28 @@ def bazel_orphans(root):
             try:
                 pid = int(pid_file.read_text().strip())
             except (OSError, ValueError):
-                skips.append({"path": path, "status": "skipped", "reason": "server.pid.txt unreadable"})
+                skips.append(
+                    {
+                        "path": path,
+                        "status": "skipped",
+                        "reason": "server.pid.txt unreadable",
+                    }
+                )
                 continue
             if pid_running(pid):
-                skips.append({"path": path, "status": "skipped", "reason": f"server pid {pid} running"})
+                skips.append(
+                    {
+                        "path": path,
+                        "status": "skipped",
+                        "reason": f"server pid {pid} running",
+                    }
+                )
                 continue
         candidates.append((path, workspace))
     return candidates, skips
 
 
-def pid_running(pid):
+def pid_running(pid: int) -> bool:
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -366,21 +491,25 @@ def pid_running(pid):
     return True
 
 
-def main(argv):
+def main(argv: Sequence[str]) -> int:
     shared = argparse.ArgumentParser(add_help=False)
     shared.add_argument("--protect", action="append", default=[])
     shared.add_argument("--output-user-root", default=str(default_output_user_root()))
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("check", "remove"):
         commands.add_parser(name, parents=[shared]).add_argument("paths", nargs="+")
-    commands.add_parser("bazel-orphans", parents=[shared]).add_argument("--remove", action="store_true")
+    commands.add_parser("bazel-orphans", parents=[shared]).add_argument(
+        "--remove", action="store_true"
+    )
     args = parser.parse_args(argv)
 
     policy = Policy(args.output_user_root, args.protect)
-    report = {"command": args.command}
-    workspaces = {}
-    results = []
+    report: Report = {"command": args.command}
+    workspaces: dict[str, str] = {}
+    results: list[TargetResult] = []
     if args.command == "bazel-orphans":
         candidates, results = bazel_orphans(real(args.output_user_root))
         paths = [path for path, _ in candidates]
@@ -397,17 +526,28 @@ def main(argv):
         errors.append(str(error))
     try:
         files, coverage = process_snapshot()
-        report.update(coverage)
+        report["inspected_processes"] = coverage["inspected_processes"]
+        report["uninspected_other_user_processes"] = coverage[
+            "uninspected_other_user_processes"
+        ]
         results += evaluate(paths, policy, files)
     except SnapshotError as error:
         errors.append(str(error))
-        results += [{"path": p, "status": "skipped", "reason": f"process check failed: {error}"} for p in paths]
+        results += [
+            {"path": p, "status": "skipped", "reason": f"process check failed: {error}"}
+            for p in paths
+        ]
 
     for entry in results:
         if entry["path"] in workspaces:
             entry["workspace"] = workspaces[entry["path"]]
     if deleting:
-        remove(results, policy)
+        if errors or any(entry["status"] == "error" for entry in results):
+            for entry in results:
+                if entry["status"] == "eligible":
+                    entry.update(status="skipped", reason="preflight failed")
+        else:
+            errors += remove(results, policy)
     report["targets"] = results
     report["reclaimed_bytes"] = sum(r.get("reclaimed_bytes", 0) for r in results)
     try:
