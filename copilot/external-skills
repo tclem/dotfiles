@@ -11,8 +11,8 @@
 # `script/sync-copilot install` links each one. A root that isn't checked out
 # on this machine is skipped with a one-line note. `disabled: true` and removed
 # skills are pruned the same way as repo-local skills, and an existing real
-# file is never replaced. A name already provided by copilot/skills/ or an
-# earlier root is not linked and fails the install.
+# file is never replaced. Skill names must be unique across all roots,
+# including copilot/skills/, even on case-insensitive filesystems.
 
 $PROJECTS/notes/copilot/skills
 $PROJECTS/config/copilot/skills

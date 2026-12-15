@@ -169,7 +169,7 @@ install_external_skills() {
       [[ -f "$skill" ]] || continue
       local name dst
       name="$(basename "$(dirname "$skill")")"
-      if grep -qxF "$name" <<< "$claimed"; then
+      if grep -iqxF -- "$name" <<< "$claimed"; then
         red "  conflict: skill $name in $root is already provided by another source; not linked"
         collisions=$((collisions + 1))
         continue
@@ -206,7 +206,10 @@ install_external_skills() {
   done < "$EXTERNAL_SKILLS_FILE"
 
   (( linked > 0 )) && echo "External skills: $linked linked"
-  (( collisions == 0 ))
+  if (( collisions > 0 )); then
+    red "Copilot install incomplete: rename the conflicting external skill and re-run."
+    return 1
+  fi
 }
 
 configure_blackbird() {
@@ -292,8 +295,7 @@ cmd_install() {
   prune_removed_links "$filtered_list"
 
   install_extensions
-  local external_skills_installed=1
-  install_external_skills || external_skills_installed=0
+  install_external_skills
   configure_blackbird
   local private_mcp_installed=1
   install_private_mcp_config || private_mcp_installed=0
@@ -306,13 +308,10 @@ cmd_install() {
     done
   fi
 
-  if (( !external_skills_installed )); then
-    red "Copilot install incomplete: rename the conflicting external skill and re-run."
-  fi
   if (( !private_mcp_installed )); then
     red "Copilot install incomplete: resolve the private MCP conflict and re-run."
+    return 1
   fi
-  (( external_skills_installed && private_mcp_installed ))
 }
 
 # Symlink every top-level entry of <src> into <dst> (a real directory).

@@ -377,12 +377,12 @@ function Expand-HomePath([string]$Path) {
 # root are pruned once their skill is removed or disabled, like repo skills.
 function Install-ExternalSkills {
     if (-not (Test-Path -LiteralPath $ExternalSkillsFile -PathType Leaf)) {
-        return $true
+        return
     }
     $destinationRoot = Join-Path $CopilotHome "skills"
     $linked = 0
     $collisions = 0
-    $claimed = [Collections.Generic.HashSet[string]]::new($PathComparer)
+    $claimed = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $repoSkills = Join-Path $CopilotRepo "skills"
     if (Test-Path -LiteralPath $repoSkills -PathType Container) {
         foreach ($directory in Get-ChildItem -LiteralPath $repoSkills -Directory -Force) {
@@ -446,7 +446,9 @@ function Install-ExternalSkills {
     if ($linked -gt 0) {
         Write-Host "External skills: $linked linked"
     }
-    return $collisions -eq 0
+    if ($collisions -gt 0) {
+        throw "Copilot install incomplete: rename the conflicting external skill and re-run."
+    }
 }
 
 function Configure-Blackbird {
@@ -534,7 +536,7 @@ function Install-CopilotConfig {
 
     Prune-RemovedLinks @($installed)
     Install-Extensions
-    $externalSkillsInstalled = Install-ExternalSkills
+    Install-ExternalSkills
     Configure-Blackbird
     $privateMcpInstalled = Install-PrivateMcpConfig
 
@@ -546,14 +548,8 @@ function Install-CopilotConfig {
         }
     }
 
-    if (-not $externalSkillsInstalled) {
-        Write-Red "Copilot install incomplete: rename the conflicting external skill and re-run."
-    }
     if (-not $privateMcpInstalled) {
-        Write-Red "Copilot install incomplete: resolve the private MCP conflict and re-run."
-    }
-    if (-not ($externalSkillsInstalled -and $privateMcpInstalled)) {
-        throw "Copilot install incomplete."
+        throw "Copilot install incomplete: resolve the private MCP conflict and re-run."
     }
 }
 
