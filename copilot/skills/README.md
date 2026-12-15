@@ -2,6 +2,8 @@
 
 This directory contains my user-level Copilot skills, synced into `~/.copilot/skills/` by `script/sync-copilot install`.
 
+Skills too personal to publish here live in other repos, listed by root path in `../external-skills`; private ones go in `tclem/config` under `copilot/skills/<name>/SKILL.md`. `install` links them alongside these, with the same `disabled: true` handling and pruning, and skips a root that isn't checked out. A name that collides with a skill here or in an earlier root fails the install instead of overwriting. They don't appear in the status table below.
+
 Starter templates for repo-local skills live under `../templates/`.
 
 ## Status

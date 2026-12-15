@@ -372,12 +372,25 @@ function Expand-HomePath([string]$Path) {
     return $Path
 }
 
+# A name already taken by a repo skill or an earlier root is never linked and
+# fails the install, so one source can't shadow another. Links into a present
+# root are pruned once their skill is removed or disabled, like repo skills.
 function Install-ExternalSkills {
     if (-not (Test-Path -LiteralPath $ExternalSkillsFile -PathType Leaf)) {
-        return
+        return $true
     }
     $destinationRoot = Join-Path $CopilotHome "skills"
     $linked = 0
+    $collisions = 0
+    $claimed = [Collections.Generic.HashSet[string]]::new($PathComparer)
+    $repoSkills = Join-Path $CopilotRepo "skills"
+    if (Test-Path -LiteralPath $repoSkills -PathType Container) {
+        foreach ($directory in Get-ChildItem -LiteralPath $repoSkills -Directory -Force) {
+            if (Test-Path -LiteralPath (Join-Path $directory.FullName "SKILL.md") -PathType Leaf) {
+                [void]$claimed.Add($directory.Name)
+            }
+        }
+    }
 
     foreach ($rawLine in Get-Content -LiteralPath $ExternalSkillsFile) {
         $line = ($rawLine -replace '#.*$', '').Trim()
@@ -391,27 +404,49 @@ function Install-ExternalSkills {
             continue
         }
 
+        $expected = [Collections.Generic.HashSet[string]]::new($PathComparer)
         foreach ($directory in Get-ChildItem -LiteralPath $root -Directory -Force) {
             $skill = Join-Path $directory.FullName "SKILL.md"
             if (-not (Test-Path -LiteralPath $skill -PathType Leaf)) {
                 continue
             }
-            $destination = Join-Path (Join-Path $destinationRoot $directory.Name) "SKILL.md"
+            if (-not $claimed.Add($directory.Name)) {
+                Write-Red "  conflict: skill $($directory.Name) in $root is already provided by another source; not linked"
+                $collisions++
+                continue
+            }
             if (Test-DisabledSkill $skill) {
                 Write-Yellow "  skip $($directory.Name) (disabled: true)"
                 continue
             }
 
+            [void]$expected.Add((Get-NormalizedPath $skill))
+            $destination = Join-Path (Join-Path $destinationRoot $directory.Name) "SKILL.md"
             if (New-SymbolicLink $skill $destination -SkipRealDestination) {
                 Write-Green "  linked skills/$($directory.Name)/SKILL.md -> $root/$($directory.Name)"
                 $linked++
             }
+        }
+
+        if (-not (Test-Path -LiteralPath $destinationRoot -PathType Container)) {
+            continue
+        }
+        foreach ($directory in Get-ChildItem -LiteralPath $destinationRoot -Directory -Force) {
+            $installed = Join-Path $directory.FullName "SKILL.md"
+            $target = Get-LinkTarget $installed
+            if ($null -eq $target -or -not (Test-PathWithin $target $root) -or $expected.Contains($target)) {
+                continue
+            }
+            Remove-Item -LiteralPath $installed -Force
+            Remove-EmptyParents $installed $CopilotHome
+            Write-Yellow "  removed skills/$($directory.Name)/SKILL.md"
         }
     }
 
     if ($linked -gt 0) {
         Write-Host "External skills: $linked linked"
     }
+    return $collisions -eq 0
 }
 
 function Configure-Blackbird {
@@ -499,7 +534,7 @@ function Install-CopilotConfig {
 
     Prune-RemovedLinks @($installed)
     Install-Extensions
-    Install-ExternalSkills
+    $externalSkillsInstalled = Install-ExternalSkills
     Configure-Blackbird
     $privateMcpInstalled = Install-PrivateMcpConfig
 
@@ -511,8 +546,14 @@ function Install-CopilotConfig {
         }
     }
 
+    if (-not $externalSkillsInstalled) {
+        Write-Red "Copilot install incomplete: rename the conflicting external skill and re-run."
+    }
     if (-not $privateMcpInstalled) {
-        throw "Copilot install incomplete: resolve the private MCP conflict and re-run."
+        Write-Red "Copilot install incomplete: resolve the private MCP conflict and re-run."
+    }
+    if (-not ($externalSkillsInstalled -and $privateMcpInstalled)) {
+        throw "Copilot install incomplete."
     }
 }
 

@@ -48,7 +48,7 @@ When in doubt, **stop and ask** before staging. This includes edits invited by a
 ## Key Scripts
 
 - **`bin/gh-log`** — Query GitHub Issues/PRs you're involved with since a given date.
-- **`script/sync-copilot` / `script/sync-copilot.ps1`** — Sync public Copilot config between this repo and `~/.copilot`; `install` also links the private `$PROJECTS/config/copilot/mcp-config.json` when available, and `status` checks that link without requiring the private checkout.
+- **`script/sync-copilot` / `script/sync-copilot.ps1`** — Sync public Copilot config between this repo and `~/.copilot`; `install` also links the private `$PROJECTS/config/copilot/mcp-config.json` and external skills (see `copilot/external-skills`) when available, and `status` checks that link without requiring the private checkout.
 - **`script/disk-cleanup.py`** — Validate, measure, and remove exact generated directories (`check`, `remove`), plus Bazel output bases whose workspace is gone (`bazel-orphans`). Never discovers other targets; fails closed when preflight checks fail, including when `lsof` misses any of the account's own processes. Reports post-cleanup measurement errors. Other users' processes aren't visible without privileges; their count is reported, not checked. Callers outside the repo (e.g. automations running from `~/.copilot`) must use an absolute path to a durable installation. Tests: `uv run script/test-disk-cleanup.py`.
 - **`script/configure-blackbird` / `script/configure-blackbird.ps1`** — Turn Blackbird code discovery on or off. Off is the default: Copilot sync removes both Blackbird skills and links the source instructions; `on` installs the skills and links a generated copy with `copilot/blackbird.md` inserted after Source-Code Search.
 
@@ -60,7 +60,7 @@ When in doubt, **stop and ask** before staging. This includes edits invited by a
 
 This repo owns Tim's **user-level** Copilot skills. Add or edit personal skills under `copilot/skills/<name>/SKILL.md`, then run the Copilot sync command to symlink them into `~/.copilot/skills/`.
 
-Skills too personal to publish here live in another repo and are listed by path in `copilot/external-skills`. `install` links them the same way; only the path is public. `import` never copies them back — it skips anything whose real path resolves outside `~/.copilot`.
+Skills too personal to publish here live in another repo and are listed by path in `copilot/external-skills`; private ones go in `tclem/config` under `copilot/skills/<name>/SKILL.md` (checkout managed by `script/sync-config`). `install` links and prunes them the same way, including `disabled: true`, and skips a root that isn't checked out; only the path is public. A name already provided by `copilot/skills/` or an earlier root is never linked and fails the install. `import` never copies them back — it skips anything whose real path resolves outside `~/.copilot`.
 
 A third kind isn't ours at all: a tool can embed its own skills and install them directly. `gh blackbird skills install` and `gh agent-retro skills install` write real files into `~/.copilot/skills/`, and each tool's `skills list` compares them against what the binary embeds. The configure scripts manage the Blackbird files without making dotfiles their source.
 

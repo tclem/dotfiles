@@ -137,12 +137,20 @@ prune_removed_links() {
 # Link `<name>/SKILL.md` from each root listed in $EXTERNAL_SKILLS_FILE into
 # ~/.copilot/skills/<name>/. Roots are plain paths, not clones — they point at
 # repos already checked out locally. A missing root warns rather than failing:
-# a machine without that checkout should still get a working install.
+# a machine without that checkout should still get a working install. Links
+# into a present root are pruned once their skill is removed or disabled, the
+# same as repo skills. A name already taken by a repo skill or an earlier root
+# is never linked and fails the install, so one source can't shadow another.
 install_external_skills() {
   [[ -f "$EXTERNAL_SKILLS_FILE" ]] || return 0
 
   local dst_root="$COPILOT_HOME/skills"
-  local linked=0
+  local linked=0 collisions=0
+  local claimed=""
+  local skill
+  for skill in "$COPILOT_REPO"/skills/*/SKILL.md; do
+    [[ -f "$skill" ]] && claimed+="$(basename "$(dirname "$skill")")"$'\n'
+  done
 
   while IFS= read -r line || [[ -n "$line" ]]; do
     line="${line%%#*}"
@@ -156,29 +164,49 @@ install_external_skills() {
       continue
     fi
 
-    local skill
+    local expected=""
     for skill in "$root"/*/SKILL.md; do
       [[ -f "$skill" ]] || continue
-      if is_disabled_skill "$skill"; then
-        yellow "  skip $(basename "$(dirname "$skill")") (disabled: true)"
-        continue
-      fi
       local name dst
       name="$(basename "$(dirname "$skill")")"
+      if grep -qxF "$name" <<< "$claimed"; then
+        red "  conflict: skill $name in $root is already provided by another source; not linked"
+        collisions=$((collisions + 1))
+        continue
+      fi
+      claimed+="$name"$'\n'
+      if is_disabled_skill "$skill"; then
+        yellow "  skip $name (disabled: true)"
+        continue
+      fi
+      expected+="$skill"$'\n'
       dst="$dst_root/$name/SKILL.md"
       if [[ -e "$dst" && ! -L "$dst" ]]; then
         yellow "  skip $name (real file at $dst, not replacing)"
         continue
       fi
+      [[ -L "$dst" && "$(readlink "$dst")" == "$skill" ]] && continue
       mkdir -p "$(dirname "$dst")"
       ln -sfn "$skill" "$dst"
       green "  linked skills/$name/SKILL.md → $root/$name"
       linked=$((linked + 1))
     done
+
+    local installed
+    for installed in "$dst_root"/*/SKILL.md; do
+      [[ -L "$installed" ]] || continue
+      local target
+      target="$(readlink "$installed")"
+      [[ "$target" == "$root/"* ]] || continue
+      grep -qxF "$target" <<< "$expected" && continue
+      rm "$installed"
+      rmdir "$(dirname "$installed")" 2>/dev/null || true
+      yellow "  removed skills/$(basename "$(dirname "$installed")")/SKILL.md"
+    done
   done < "$EXTERNAL_SKILLS_FILE"
 
   (( linked > 0 )) && echo "External skills: $linked linked"
-  return 0
+  (( collisions == 0 ))
 }
 
 configure_blackbird() {
@@ -264,7 +292,8 @@ cmd_install() {
   prune_removed_links "$filtered_list"
 
   install_extensions
-  install_external_skills
+  local external_skills_installed=1
+  install_external_skills || external_skills_installed=0
   configure_blackbird
   local private_mcp_installed=1
   install_private_mcp_config || private_mcp_installed=0
@@ -277,10 +306,13 @@ cmd_install() {
     done
   fi
 
+  if (( !external_skills_installed )); then
+    red "Copilot install incomplete: rename the conflicting external skill and re-run."
+  fi
   if (( !private_mcp_installed )); then
     red "Copilot install incomplete: resolve the private MCP conflict and re-run."
-    return 1
   fi
+  (( external_skills_installed && private_mcp_installed ))
 }
 
 # Symlink every top-level entry of <src> into <dst> (a real directory).
