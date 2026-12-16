@@ -34,6 +34,7 @@ Run `script/skills-status` to print the latest table, or `script/skills-status -
 | `reading-source-code` | ✅ on | Use when about to call a library, crate, or framework API you haven't verified, when a dependency's behavio... |
 | `refresh-plan` | ✅ on | Use when asked to update or refresh a repo-tracked multi-agent plan, or after work merges, a PR changes sta... |
 | `skill-author` | ✅ on | Use when creating, editing, splitting, renaming, or reviewing Copilot skills in this dotfiles repo |
+| `slack-review-list` | ✅ on | Use when assembling a list of PRs for review, even if Slack isn't mentioned |
 | `thinking-about` | ✅ on | Use when the user wants to capture a thought into their tclem/notes inbox, or when running the daily rollup... |
 | `verify-before-claiming` | ✅ on | Use when about to claim work is complete, fixed, passing, installed, synced, or ready for review |
 
