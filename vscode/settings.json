@@ -170,7 +170,6 @@
   "chat.agent.enabled": true,
   "editor.inlineSuggest.edits.allowCodeShifting": "never",
   "github.copilot.chat.codesearch.enabled": true,
-  // "github.copilot.chat.advanced.workspace.enableEmbeddingsSearch": false,
   "github.copilot.nextEditSuggestions.enabled": true,
   "spellright.spellContext": "comments strings",
   "terminal.integrated.cursorBlinking": true,
@@ -185,10 +184,15 @@
   "github.copilot.chat.githubMcpServer.enabled": true,
   "github.copilot.chat.githubMcpServer.readonly": true,
   "javascript.updateImportsOnFileMove.enabled": "always",
-  "github.copilot.chat.advanced.workspace.codeSearchExternalIngest.enabled": "force",
-  "@azure.argTenant": "",
   "security.promptForLocalFileProtocolHandling": false,
-  "chat.viewSessions.orientation": "stacked",
   "githubPullRequests.openPullLinks": false,
-  "chat.sessionSync.enabled": true
+  "chat.sessionSync.enabled": true,
+  "chat.viewSessions.orientation": "stacked",
+  "window.newWindowProfile": "Default",
+  "chat.permissions.default": "autopilot",
+  "chat.defaultConfiguration": {
+    "approvals": "allowAll",
+    "mode": "autopilot"
+  },
+  "@azure.argTenant": ""
 }
