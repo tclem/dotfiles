@@ -67,6 +67,8 @@ When skills overlap, choose the narrowest applicable source:
 
 Do not promote project-specific runbooks, labels, bots, dashboards, branches, or app runtime procedures into user-level dotfiles skills.
 
+Load `refine-design` at the start of complex coding tasks: deciding who owns state or behavior, choosing an abstraction, or changing how work scales. `design-before-coding` covers the initial choice; it doesn't replace the refinement loop. Skip the loop for mechanical edits.
+
 Two skills have hard gates that override normal discovery — see Pull Request Authoring Gate and Responding to PR Review Comments below.
 
 ## Source-Code Search

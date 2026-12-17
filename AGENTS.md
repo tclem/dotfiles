@@ -82,6 +82,7 @@ Keep repo-specific workflows in the repo where they apply. Do not promote one re
 | `delegating-plan-work` | User-level, narrow | Readiness checks and the plan-specific context a kickoff prompt needs; `orchestrate` owns the spawning. |
 | `batch-pr-review` | User-level, narrow | Coordinate large PR review batches with shared research, cited handoffs, bounded fan-out, staged comments, and live GitHub reconciliation. |
 | `design-before-coding` | User-level | Lightweight design gate before behavior or architecture changes. |
+| `refine-design` | User-level | Start complex tasks with three distinct frontier models for authorship, design critique and review. |
 | `adr-author` | User-level | Writing or amending Architecture Decision Records — filename conventions, header template, status lifecycle, ADR-as-separate-PR rule. |
 | `design-doc-author` | User-level | Writing long-form design docs that explain a subsystem's shape, contract, and mechanism — the companion to an ADR's terse decision record. |
 | `debug` | User-level | Evidence-first bug, regression, and failure investigation. |
